@@ -1,0 +1,18 @@
+{
+  "name": "vinyl",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Interactive Nyquist sampling theorem demo",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:preview": "npm run build && wrangler versions upload"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "vite": "^5.4.2",
+    "wrangler": "^3.78.0"
+  }
+}

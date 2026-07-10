@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nyquist Sampling Theorem Demo</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header>
+        <h1>Nyquist Sampling Theorem Demo</h1>
+        <p class="subtitle">
+          Drag the vertical line to set a target sample rate. Toggle the
+          anti-alias filter to hear the difference between naive decimation
+          (aliasing) and bandlimited downsampling (clean).
+        </p>
+      </header>
+
+      <section class="controls">
+        <div class="control-row">
+          <label>
+            Source:
+            <select id="source-select">
+              <option value="sweep">Sine Sweep (0 &rarr; 20 kHz)</option>
+              <option value="file">Upload file...</option>
+            </select>
+          </label>
+          <label id="sweep-shape-label">
+            Sweep shape:
+            <select id="sweep-shape">
+              <option value="sine" selected>Sine</option>
+              <option value="triangle">Triangle</option>
+              <option value="square">Square</option>
+              <option value="saw">Saw</option>
+            </select>
+          </label>
+          <label id="sweep-duration-label">
+            Sweep duration:
+            <select id="sweep-duration">
+              <option value="5" selected>5 s</option>
+              <option value="2.5">2.5 s</option>
+              <option value="1">1 s</option>
+            </select>
+          </label>
+          <input type="file" id="file-input" accept="audio/*" hidden />
+          <span id="file-name" class="file-name"></span>
+        </div>
+
+        <div class="control-row">
+          <button id="play-btn" class="btn primary">&#9654; Play</button>
+          <button id="stop-btn" class="btn">&#9632; Stop</button>
+
+          <label class="toggle" id="bypass-toggle-wrapper">
+            <input type="checkbox" id="bypass-toggle" />
+            <span class="toggle-label">Bypass resampling</span>
+            <span class="toggle-state" id="bypass-state">OFF</span>
+          </label>
+
+          <label class="toggle" id="alias-toggle-wrapper">
+            <input type="checkbox" id="alias-toggle" checked />
+            <span class="toggle-label">Anti-alias filter</span>
+            <span class="toggle-state" id="toggle-state">ON</span>
+          </label>
+
+          <label>
+            View:
+            <select id="view-select">
+              <option value="spectrum" selected>Spectrum</option>
+              <option value="waveform">Waveform</option>
+              <option value="both">Both</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="visualizer">
+        <canvas id="spectrum"></canvas>
+        <canvas id="waveform" hidden></canvas>
+        <div class="rate-readout">
+          <span>Source rate: <b id="source-rate">—</b> Hz</span>
+          <span>Target rate: <b id="target-rate">—</b> Hz</span>
+          <span>Nyquist: <b id="nyquist">—</b> Hz</span>
+        </div>
+      </section>
+
+      <section class="caption" id="caption">
+        <details>
+          <summary>On sampling</summary>
+          <p>
+            Sound is a continuous signal coming over the air in longitudinal
+            waves of high pressure and low pressure. To store or transmit it
+            digitally, a computer measures the physical wave's value at
+            regular intervals. Each measurement is called a <b>sample</b>,
+            and the number of measurements per second is the
+            <b>sample rate</b>. Higher sample rates capture finer detail;
+            lower rates capture less. The <b>Nyquist theorem</b> tells us
+            the highest frequency a given sample rate can faithfully
+            represent: exactly <em>half</em> the sample rate. Anything
+            higher than that cannot be recorded correctly and, if you try,
+            it comes back wrong &mdash; which is what this demo lets you see
+            and hear. Reproducing a sampled digital audio signal requires converting
+            it back to an analog waveform, which is where aliasing can cause
+            problems.
+          </p>
+
+          <p>
+            <b>Resampling</b> is moving from one sample rate to another. 
+            Similarly, <b>decimation</b> or <b>downsampling</b> is reducing the sample rate of a signal.
+            <b>Interpolation</b> or <b>upsampling</b> is increasing the sample rate of a signal.
+          </p>
+        </details>
+
+        <details open>
+          <summary>What you're seeing</summary>
+          <p>
+            The live frequency spectrum of the playing audio on your speakers. The vertical
+            line marks the current <b>Nyquist frequency</b> &mdash; half the
+            target sample rate you've dialed in. Any signal content
+            <em>above</em> this line cannot be represented at that sample
+            rate.
+          </p>
+        </details>
+
+        <details open>
+          <summary>What to listen for</summary>
+          <p>
+            With the filter <b>ON</b>, high frequencies above the cutoff are
+            cleanly removed &mdash; the sound just gets duller as you lower
+            the cutoff. With the filter <b>OFF</b>, those high frequencies
+            don't disappear; they come back as false lower-pitched tones.
+            On a sine sweep this is striking: instead of the rising tone
+            simply vanishing when it crosses the cutoff, the tone reverses
+            direction and slides <em>back down</em>.
+          </p>
+        </details>
+
+        <details>
+          <summary>How the demo simulates a lower sample rate</summary>
+          <p>
+            The demo has a <b>source rate</b> and a <b>target rate</b>. The
+            source rate is whatever the current audio actually has: for the
+            built-in sine sweep that's your browser's native rate (usually
+            44.1 or 48 kHz), and for an uploaded file it's whatever rate
+            that file was recorded at (which the browser may resample to
+            its native rate on load). Whatever it is, we treat that as the
+            "original" and never touch it. When you set a target rate with
+            the cutoff line, we build a <em>new</em> version of the audio
+            that shows what it would sound like if it had actually been
+            recorded at that lower rate. The filter toggle controls which of
+            two behaviors we simulate.
+          </p>
+        </details>
+
+        <details>
+          <summary>Filter OFF &mdash; sampling with no protection</summary>
+          <p>
+            This is the naive approach: just take a measurement at each
+            target-rate tick and ignore what happens between ticks. To play
+            the result back through your (higher-rate) speakers, each
+            measurement is <b>held</b> &mdash; the audio output stays at
+            that fixed value until the next measurement arrives, like a
+            staircase made of flat steps. That "hold and jump, hold and
+            jump" reconstruction is fine when the original signal changes
+            slowly compared to the sample rate, but it fails badly for
+            anything faster.
+          </p>
+          <p>
+            If the original tone is oscillating
+            <em>faster</em> than the sample rate can keep up with, the
+            samples land on the wave at essentially random points. Connect
+            those samples with the flat-step reconstruction and you get a
+            completely different, slower wave &mdash; a wave that
+            <em>wasn't in the original</em>. This is called <b>aliasing</b>
+            or <b>folding</b>: a high frequency above the Nyquist line gets
+            mirrored, or "folded", back down to a lower frequency below it,
+            as if the spectrum had been creased at the cutoff. Watch the
+            spectrum with the filter OFF and you'll see fake content
+            appearing <em>below</em> the cutoff line while the sweep is
+            playing tones that only exist <em>above</em> it.
+          </p>
+          <p>
+            <b>On the sine sweep specifically:</b> you'll see the visible
+            tone bounce up and down repeatedly instead of climbing smoothly.
+            That's not a glitch &mdash; it's aliasing doing its thing in
+            real time. As the true sweep frequency passes the target sample
+            rate, wraps around, passes it again, and so on, each pass folds
+            back into the audible band from a different direction. The
+            zigzag you see is a direct visualization of every fold.
+          </p>
+        </details>
+
+        <details>
+          <summary>Filter ON &mdash; sampling done properly</summary>
+          <p>
+            Before taking any measurements, we first pass the audio through
+            a <b>low-pass filter</b> &mdash; a filter that removes all
+            frequencies above the target Nyquist and leaves lower
+            frequencies alone. Now the fastest thing left in the signal is
+            safely representable at the target rate, so sampling works
+            cleanly. Frequencies above the cutoff simply aren't there
+            anymore; nothing gets folded back. This is what a real
+            audio-recording device does before its analog-to-digital
+            converter.
+          </p>
+          <p>
+            <b>On the sine sweep specifically:</b> the visible sweep line
+            will appear to stop climbing partway through and then vanish.
+            That's because the sweep tone crosses the cutoff and the filter
+            removes it &mdash; there's nothing left in the signal to
+            display. The buffer is still playing for its full duration;
+            it's just quiet from that point on. This is exactly the
+            trade-off Nyquist forces on you: the low frequencies survive
+            perfectly, but the high ones are gone.
+          </p>
+        </details>
+
+        <details>
+          <summary>Why both cases sound like full audio</summary>
+          <p>
+            In both cases the final playback stream is at your browser's
+            native rate, so your speakers see a consistent signal either
+            way. What differs is the <em>content</em> of that signal: with
+            the filter off, it contains false low tones that were never in
+            the original; with it on, it contains only what the target
+            sample rate can honestly represent.
+          </p>
+        </details>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
