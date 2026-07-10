@@ -1,9 +1,12 @@
 /**
  * Frequency-domain visualizer for a Web Audio AnalyserNode.
  *
- * Draws a log-frequency spectrum, dimming the region above the user's
- * chosen Nyquist cutoff. Exposes a draggable vertical line that lets the
- * user pick a target sample rate directly on the graph.
+ * Draws a log-frequency spectrum with a draggable vertical Nyquist-cutoff
+ * line and, optionally, a second draggable line marking a constant tone's
+ * frequency. Also renders a time-domain waveform and a zoomed
+ * "sampling detail" diagram that overlays the original signal, the
+ * captured samples, and the reconstructed signal so the sampling theorem
+ * can be seen directly.
  */
 
 const F_MIN = 20;
@@ -11,15 +14,43 @@ const F_MAX = 22050;
 const DIM_ALPHA = 0.22;
 const LINE_HIT_PX = 12;
 
+// Sampling-detail window sizing.
+const DETAIL_CYCLES = 5; // cycles shown when a fundamental is known
+const DETAIL_FALLBACK_INTERVALS = 24; // sample intervals shown otherwise
+const DETAIL_START_FRAC = 0.4; // where in the buffer to snapshot
+
+/** Everything the sampling-detail overlay needs for one snapshot. */
+export interface SampleView {
+  sourceRate: number;
+  targetRate: number;
+  /** Fundamental frequency of the source if known (constant tone), else null. */
+  fundamentalHz: number | null;
+  /** Original (pre-sampling) signal at the source rate, channel 0. */
+  original: Float32Array;
+  /** Reconstructed signal at the source rate, channel 0. */
+  reconstructed: Float32Array;
+  /** Captured-sample instants in seconds, channel 0. */
+  sampleTimes: Float32Array;
+  /** Captured-sample values, channel 0. */
+  sampleValues: Float32Array;
+  interpolation: "hold" | "sinc";
+}
+
+type DragTarget = "none" | "cutoff" | "tone";
+
 export interface VisualizerOptions {
   canvas: HTMLCanvasElement;
-  /** Optional second canvas for the time-domain waveform view. */
+  /** Optional second canvas for the waveform / sampling-detail view. */
   waveformCanvas?: HTMLCanvasElement;
   analyser: AnalyserNode;
   sourceRateHz: number;
   initialTargetRateHz: number;
   onTargetRateChange: (targetRateHz: number) => void;
   onDragRelease: (targetRateHz: number) => void;
+  /** Fired continuously as the tone line is dragged. */
+  onToneChange?: (toneHz: number) => void;
+  /** Fired once when the tone line is released. */
+  onToneDragRelease?: (toneHz: number) => void;
   /** Returns a value in [0, 1]; used to draw the playback progress bar. */
   getPlaybackProgress?: () => number;
 }
@@ -36,15 +67,25 @@ export class Visualizer {
   private targetRateHz: number;
   private onTargetRateChange: (r: number) => void;
   private onDragRelease: (r: number) => void;
+  private onToneChange?: (r: number) => void;
+  private onToneDragRelease?: (r: number) => void;
   private getPlaybackProgress?: () => number;
   private rafId: number | null = null;
-  private dragging = false;
+  private dragTarget: DragTarget = "none";
   private hovering = false;
   private dpr = window.devicePixelRatio || 1;
   private cssWidth = 0;
   private cssHeight = 0;
   private waveCssWidth = 0;
   private waveCssHeight = 0;
+
+  // Constant-tone marker.
+  private toneEnabled = false;
+  private toneHz = 1000;
+
+  // Sampling-detail state.
+  private samplingDetail = false;
+  private sampleView: SampleView | null = null;
 
   constructor(opts: VisualizerOptions) {
     this.canvas = opts.canvas;
@@ -66,6 +107,8 @@ export class Visualizer {
     this.targetRateHz = opts.initialTargetRateHz;
     this.onTargetRateChange = opts.onTargetRateChange;
     this.onDragRelease = opts.onDragRelease;
+    this.onToneChange = opts.onToneChange;
+    this.onToneDragRelease = opts.onToneDragRelease;
     this.getPlaybackProgress = opts.getPlaybackProgress;
 
     this.resize();
@@ -84,6 +127,25 @@ export class Visualizer {
 
   setTargetRate(rate: number) {
     this.targetRateHz = rate;
+  }
+
+  /** Show/hide the draggable constant-tone marker on the spectrum. */
+  setToneEnabled(enabled: boolean) {
+    this.toneEnabled = enabled;
+  }
+
+  setTone(hz: number) {
+    this.toneHz = hz;
+  }
+
+  /** Toggle the second canvas between live waveform and sampling detail. */
+  setSamplingDetail(on: boolean) {
+    this.samplingDetail = on;
+  }
+
+  /** Provide the latest sampling snapshot (or null to clear). */
+  setSampleView(view: SampleView | null) {
+    this.sampleView = view;
   }
 
   start() {
@@ -151,23 +213,41 @@ export class Visualizer {
     return this.freqToX(this.targetRateHz / 2);
   }
 
+  private toneX(): number {
+    return this.freqToX(this.toneHz);
+  }
+
   private onPointerDown = (e: PointerEvent) => {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    if (Math.abs(x - this.cutoffX()) <= LINE_HIT_PX) {
-      this.dragging = true;
-      this.canvas.setPointerCapture(e.pointerId);
-      this.updateTargetFromX(x);
+
+    const dCut = Math.abs(x - this.cutoffX());
+    const dTone = this.toneEnabled ? Math.abs(x - this.toneX()) : Infinity;
+
+    // Grab whichever line is nearer, if within the hit radius.
+    let target: DragTarget = "none";
+    if (dCut <= LINE_HIT_PX || dTone <= LINE_HIT_PX) {
+      target = dTone < dCut ? "tone" : "cutoff";
     }
+    if (target === "none") return;
+
+    this.dragTarget = target;
+    this.canvas.setPointerCapture(e.pointerId);
+    if (target === "cutoff") this.updateTargetFromX(x);
+    else this.updateToneFromX(x);
   };
 
   private onPointerMove = (e: PointerEvent) => {
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    if (this.dragging) {
+    if (this.dragTarget === "cutoff") {
       this.updateTargetFromX(x);
+    } else if (this.dragTarget === "tone") {
+      this.updateToneFromX(x);
     } else {
-      const near = Math.abs(x - this.cutoffX()) <= LINE_HIT_PX;
+      const near =
+        Math.abs(x - this.cutoffX()) <= LINE_HIT_PX ||
+        (this.toneEnabled && Math.abs(x - this.toneX()) <= LINE_HIT_PX);
       if (near !== this.hovering) {
         this.hovering = near;
         this.canvas.style.cursor = near ? "ew-resize" : "crosshair";
@@ -176,19 +256,20 @@ export class Visualizer {
   };
 
   private onPointerUp = (e: PointerEvent) => {
-    if (this.dragging) {
-      this.dragging = false;
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      this.onDragRelease(this.targetRateHz);
+    if (this.dragTarget === "none") return;
+    const target = this.dragTarget;
+    this.dragTarget = "none";
+    try {
+      this.canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
+    if (target === "cutoff") this.onDragRelease(this.targetRateHz);
+    else this.onToneDragRelease?.(this.toneHz);
   };
 
   private onPointerLeave = () => {
-    if (!this.dragging && this.hovering) {
+    if (this.dragTarget === "none" && this.hovering) {
       this.hovering = false;
       this.canvas.style.cursor = "crosshair";
     }
@@ -210,18 +291,28 @@ export class Visualizer {
     }
   }
 
+  private updateToneFromX(x: number) {
+    const hz = this.xToFreq(Math.max(0, Math.min(this.cssWidth, x)));
+    const maxTone = Math.min(F_MAX, this.sourceRateHz / 2);
+    const rounded = Math.round(Math.max(F_MIN, Math.min(maxTone, hz)));
+    if (rounded !== this.toneHz) {
+      this.toneHz = rounded;
+      this.onToneChange?.(rounded);
+    }
+  }
+
   // ---------- Drawing ----------
 
   private draw() {
-    if (this.canvas.offsetParent !== null || !this.canvas.hidden) {
+    if (!this.canvas.hidden) {
       this.drawSpectrum();
     }
-    if (
-      this.waveformCanvas &&
-      this.waveformCtx &&
-      !this.waveformCanvas.hidden
-    ) {
-      this.drawWaveform();
+    if (this.waveformCanvas && this.waveformCtx && !this.waveformCanvas.hidden) {
+      if (this.samplingDetail) {
+        this.drawSamplingDetail();
+      } else {
+        this.drawWaveform();
+      }
     }
   }
 
@@ -321,8 +412,18 @@ export class Visualizer {
     ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
     ctx.fillRect(cutoffX, 0, w - cutoffX, h);
 
+    // Constant-tone marker (drawn under the cutoff line so the cutoff
+    // handle stays on top when they overlap).
+    if (this.toneEnabled) {
+      this.drawToneLine();
+    }
+
     // Cutoff line
-    ctx.strokeStyle = this.hovering || this.dragging ? "#ffd76b" : "#ffa726";
+    ctx.strokeStyle =
+      (this.hovering || this.dragTarget !== "none") &&
+      this.dragTarget !== "tone"
+        ? "#ffd76b"
+        : "#ffa726";
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(cutoffX, 0);
@@ -355,6 +456,35 @@ export class Visualizer {
         ctx.fillRect(0, 0, w * progress, barH);
       }
     }
+  }
+
+  private drawToneLine() {
+    const ctx = this.ctx;
+    const h = this.cssHeight;
+    const w = this.cssWidth;
+    const x = this.toneX();
+
+    const active = this.dragTarget === "tone";
+    ctx.strokeStyle = active ? "#8dffb0" : "#4fdf8a";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Handle at the bottom to distinguish it from the top cutoff handle.
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillRect(x - 4, h - 18, 8, 14);
+
+    const label = `${formatHz(this.toneHz)} (tone)`;
+    ctx.font = "12px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.fillStyle = "#9df0bd";
+    const textW = ctx.measureText(label).width;
+    let labelX = x + 8;
+    if (labelX + textW + 8 > w) labelX = x - textW - 8;
+    ctx.fillText(label, labelX, 48);
   }
 
   private drawWaveform() {
@@ -428,6 +558,151 @@ export class Visualizer {
         ctx.fillStyle = "#4fc3f7";
         ctx.fillRect(0, 0, w * progress, barH);
       }
+    }
+  }
+
+  // ---------- Sampling-detail overlay ----------
+
+  private drawSamplingDetail() {
+    const ctx = this.waveformCtx;
+    if (!ctx) return;
+    const w = this.waveCssWidth;
+    const h = this.waveCssHeight;
+
+    ctx.fillStyle = "#0a0d11";
+    ctx.fillRect(0, 0, w, h);
+
+    const sv = this.sampleView;
+    if (!sv) {
+      ctx.fillStyle = "#5a6472";
+      ctx.font = "13px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        "Resampling bypassed \u2014 samples coincide with the source.",
+        w / 2,
+        h / 2,
+      );
+      ctx.textAlign = "left";
+      return;
+    }
+
+    const padX = 8;
+    const midY = h / 2;
+    const usable = (h - 52) / 2; // leave room for the header line
+
+    // ----- Choose the time window to show -----
+    const totalSec = sv.original.length / sv.sourceRate;
+    const windowSec =
+      sv.fundamentalHz && sv.fundamentalHz > 0
+        ? DETAIL_CYCLES / sv.fundamentalHz
+        : DETAIL_FALLBACK_INTERVALS / sv.targetRate;
+    const t0 = Math.min(
+      Math.max(0, totalSec * DETAIL_START_FRAC),
+      Math.max(0, totalSec - windowSec),
+    );
+    const t1 = Math.min(totalSec, t0 + windowSec);
+
+    const i0 = Math.max(0, Math.floor(t0 * sv.sourceRate));
+    const i1 = Math.min(sv.original.length - 1, Math.ceil(t1 * sv.sourceRate));
+
+    // ----- Autoscale amplitude to the window peak -----
+    let peak = 1e-6;
+    for (let i = i0; i <= i1; i++) {
+      const a = Math.abs(sv.original[i]);
+      if (a > peak) peak = a;
+      const b = Math.abs(sv.reconstructed[i]);
+      if (b > peak) peak = b;
+    }
+    const scale = (0.92 * usable) / peak;
+
+    const xForT = (t: number) =>
+      padX + ((t - t0) / (t1 - t0)) * (w - 2 * padX);
+    const xForIdx = (i: number) => xForT(i / sv.sourceRate);
+    const yForV = (v: number) => midY - v * scale;
+
+    // ----- Zero line -----
+    ctx.strokeStyle = "#2b3644";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.stroke();
+
+    // ----- Original (faint) -----
+    ctx.strokeStyle = "rgba(150, 162, 178, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const x = xForIdx(i);
+      const y = yForV(sv.original[i]);
+      if (i === i0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // ----- Reconstruction (bright). For "hold" this is literally a
+    // staircase; for "sinc" a smooth curve. -----
+    ctx.strokeStyle = "#4fc3f7";
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const x = xForIdx(i);
+      const y = yForV(sv.reconstructed[i]);
+      if (i === i0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // ----- Captured samples (stems + dots) -----
+    const kStart = Math.max(0, Math.ceil(t0 * sv.targetRate));
+    const kEnd = Math.min(sv.sampleTimes.length - 1, Math.floor(t1 * sv.targetRate));
+    ctx.strokeStyle = "rgba(255, 215, 107, 0.6)";
+    ctx.fillStyle = "#ffd76b";
+    for (let k = kStart; k <= kEnd; k++) {
+      const x = xForT(sv.sampleTimes[k]);
+      const y = yForV(sv.sampleValues[k]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, midY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    this.drawSamplingHeader(sv, w);
+  }
+
+  private drawSamplingHeader(sv: SampleView, w: number) {
+    const ctx = this.waveformCtx;
+    if (!ctx) return;
+    ctx.font = "12px -apple-system, BlinkMacSystemFont, sans-serif";
+
+    // Legend (left).
+    const legend = `\u2014 original   \u25CF samples   \u2014 reconstruction (${sv.interpolation})`;
+    ctx.fillStyle = "#8892a0";
+    ctx.fillText(legend, 8, 16);
+
+    // Verdict (right), only meaningful when a fundamental is known.
+    if (sv.fundamentalHz && sv.fundamentalHz > 0) {
+      const perCycle = sv.targetRate / sv.fundamentalHz;
+      const rateOverTwoF = sv.targetRate / (2 * sv.fundamentalHz);
+      let verdict: string;
+      let color: string;
+      if (rateOverTwoF > 1.02) {
+        verdict = `${perCycle.toFixed(1)} samples/cycle \u2014 above 2\u00d7, reconstructable`;
+        color = "#4fdf8a";
+      } else if (rateOverTwoF >= 0.98) {
+        verdict = `${perCycle.toFixed(1)} samples/cycle \u2014 right at 2\u00d7 (needs > 2\u00d7)`;
+        color = "#ffd76b";
+      } else {
+        verdict = `${perCycle.toFixed(1)} samples/cycle \u2014 below 2\u00d7, aliased`;
+        color = "#ff6b6b";
+      }
+      ctx.fillStyle = color;
+      const tw = ctx.measureText(verdict).width;
+      ctx.fillText(verdict, w - tw - 8, 16);
     }
   }
 

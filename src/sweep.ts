@@ -107,6 +107,75 @@ export function generateSineSweep(
   return generateSweep(ctx, { ...options, shape: "sine" });
 }
 
+export interface ConstantOptions {
+  shape?: SweepShape;
+  frequency?: number;
+  duration?: number;
+  amplitude?: number;
+}
+
+/**
+ * Generate a constant-frequency tone of the given shape, bandlimited the
+ * same way as `generateSweep`: non-sine shapes are built additively from
+ * their Fourier harmonics up to a safe fraction of source Nyquist so the
+ * SOURCE itself never aliases. Any aliasing visible in the demo is thus
+ * strictly caused by the target-rate resampler under test.
+ */
+export function generateConstant(
+  ctx: BaseAudioContext,
+  options: ConstantOptions = {},
+): AudioBuffer {
+  const {
+    shape = "sine",
+    frequency = 1000,
+    duration = 5,
+    amplitude = 0.6,
+  } = options;
+
+  const sampleRate = ctx.sampleRate;
+  const length = Math.floor(sampleRate * duration);
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  const data = buffer.getChannelData(0);
+
+  const nyquist = sampleRate / 2;
+  const bandLimit = 0.9 * nyquist;
+
+  // Same coefficient tables as the sweep. Drop any harmonic whose
+  // absolute frequency (n * fundamental) would exceed the bandlimit --
+  // for a constant tone this is a one-time filter, not a per-sample one.
+  const harmonics = shapeHarmonics(shape).filter(
+    (h) => h.n * frequency <= bandLimit,
+  );
+
+  let normSum = 0;
+  for (const h of harmonics) normSum += Math.abs(h.coeff);
+  const norm = normSum > 0 ? 1 / normSum : 1;
+
+  const twoPiF = 2 * Math.PI * frequency;
+  const fadeSamples = Math.min(Math.floor(sampleRate * 0.01), length / 2);
+
+  for (let i = 0; i < length; i++) {
+    const t = i / sampleRate;
+    const phi = twoPiF * t;
+
+    let sample = 0;
+    for (const { n, coeff } of harmonics) {
+      sample += coeff * Math.sin(n * phi);
+    }
+    sample *= norm * amplitude;
+
+    if (i < fadeSamples) {
+      sample *= i / fadeSamples;
+    } else if (i > length - fadeSamples) {
+      sample *= (length - i) / fadeSamples;
+    }
+
+    data[i] = sample;
+  }
+
+  return buffer;
+}
+
 /**
  * Fourier coefficients (as signed sine-series amplitudes) for one period
  * of each canonical waveform. We stop at a large-but-finite harmonic

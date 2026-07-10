@@ -11,9 +11,13 @@
       <header>
         <h1>Nyquist Sampling Theorem Demo</h1>
         <p class="subtitle">
-          Drag the vertical line to set a target sample rate. Toggle the
-          anti-alias filter to hear the difference between naive decimation
-          (aliasing) and bandlimited downsampling (clean).
+          Drag the orange line to set a target sample rate. Toggle the
+          anti-alias filter to hear naive decimation (aliasing) versus
+          bandlimited downsampling (clean). Switch the source to a
+          <b>constant tone</b> to drag the green line and set its frequency,
+          then flip <b>Reconstruction</b> between sample&amp;hold and ideal
+          sinc &mdash; and open the <b>Sampling detail</b> view to watch the
+          samples rebuild the wave.
         </p>
       </header>
 
@@ -22,13 +26,14 @@
           <label>
             Source:
             <select id="source-select">
-              <option value="sweep">Sine Sweep (0 &rarr; 20 kHz)</option>
+              <option value="sweep">Sweep (20 Hz &rarr; 20 kHz)</option>
+              <option value="constant">Constant tone</option>
               <option value="file">Upload file...</option>
             </select>
           </label>
-          <label id="sweep-shape-label">
-            Sweep shape:
-            <select id="sweep-shape">
+          <label id="wave-shape-label">
+            Wave shape:
+            <select id="wave-shape">
               <option value="sine" selected>Sine</option>
               <option value="triangle">Triangle</option>
               <option value="square">Square</option>
@@ -64,10 +69,19 @@
           </label>
 
           <label>
+            Reconstruction:
+            <select id="interp-select">
+              <option value="hold" selected>Sample &amp; hold</option>
+              <option value="sinc">Sinc (ideal)</option>
+            </select>
+          </label>
+
+          <label>
             View:
             <select id="view-select">
               <option value="spectrum" selected>Spectrum</option>
               <option value="waveform">Waveform</option>
+              <option value="sampling">Sampling detail</option>
               <option value="both">Both</option>
             </select>
           </label>
@@ -114,11 +128,19 @@
         <details open>
           <summary>What you're seeing</summary>
           <p>
-            The live frequency spectrum of the playing audio on your speakers. The vertical
-            line marks the current <b>Nyquist frequency</b> &mdash; half the
-            target sample rate you've dialed in. Any signal content
-            <em>above</em> this line cannot be represented at that sample
-            rate.
+            The live frequency spectrum of the playing audio on your speakers.
+            The <b>orange</b> vertical line marks the current <b>Nyquist
+            frequency</b> &mdash; half the target sample rate you've dialed in.
+            Any signal content <em>above</em> this line cannot be represented
+            at that sample rate. Drag its handle (top) left or right to change
+            the target rate.
+          </p>
+          <p>
+            When the source is a <b>constant tone</b>, a second <b>green</b>
+            dashed line appears marking the tone's frequency. Drag its handle
+            (bottom) to retune the tone. Put the green line to the
+            <em>left</em> of the orange one and the tone is below Nyquist
+            (reconstructable); drag it to the <em>right</em> and it aliases.
           </p>
         </details>
 
@@ -132,6 +154,55 @@
             On a sine sweep this is striking: instead of the rising tone
             simply vanishing when it crosses the cutoff, the tone reverses
             direction and slides <em>back down</em>.
+          </p>
+        </details>
+
+        <details open>
+          <summary>Reconstruction &mdash; sample&amp;hold vs. ideal sinc</summary>
+          <p>
+            Capturing samples is only half the story; you also have to turn
+            those discrete dots back into a continuous wave. The
+            <b>Reconstruction</b> control picks how:
+          </p>
+          <p>
+            <b>Sample &amp; hold</b> is what a bare DAC does: each sample is
+            held flat until the next one arrives, so the output is a
+            staircase. It's cheap but imperfect &mdash; it leaves faint
+            higher-frequency "image" copies of the signal and gently rolls
+            off the treble.
+          </p>
+          <p>
+            <b>Sinc (ideal)</b> is the mathematically exact reconstruction the
+            sampling theorem is really about (Whittaker&ndash;Shannon
+            interpolation). Every sample contributes a smooth sinc pulse and,
+            summed, they reproduce the <em>unique</em> band-limited wave that
+            passes through all of them. This is the sense in which sampling is
+            <b>lossless</b>: as long as you sample a tone at strictly
+            <em>more than twice</em> its frequency, ideal reconstruction gives
+            it back <em>exactly</em>. Try it: load a constant tone, drag the
+            green line safely left of orange, and switch from hold to sinc in
+            the Sampling detail view &mdash; the staircase becomes a clean sine
+            sitting right on the original.
+          </p>
+        </details>
+
+        <details open>
+          <summary>The "Sampling detail" view</summary>
+          <p>
+            This view zooms in on a short slice of the signal and overlays
+            three things: the faint grey <b>original</b> wave, the yellow
+            <b>captured samples</b> (dots on stems at the target rate), and the
+            bright blue <b>reconstruction</b> built from those samples. The
+            header reports how many samples fall on each cycle of the tone and
+            whether that's above, at, or below the 2&times; threshold.
+          </p>
+          <p>
+            It's the clearest way to <em>see</em> the theorem: comfortably
+            above 2&times; with sinc reconstruction, blue lands exactly on
+            grey. Right at 2&times; the samples can miss the peaks and the
+            amplitude is unstable. Below 2&times; the reconstruction locks onto
+            an entirely different, lower-frequency wave &mdash; that's
+            aliasing, drawn to scale.
           </p>
         </details>
 
@@ -168,15 +239,17 @@
           <p>
             If the original tone is oscillating
             <em>faster</em> than the sample rate can keep up with, the
-            samples land on the wave at essentially random points. Connect
-            those samples with the flat-step reconstruction and you get a
-            completely different, slower wave &mdash; a wave that
-            <em>wasn't in the original</em>. This is called <b>aliasing</b>
-            or <b>folding</b>: a high frequency above the Nyquist line gets
-            mirrored, or "folded", back down to a lower frequency below it,
-            as if the spectrum had been creased at the cutoff. Watch the
-            spectrum with the filter OFF and you'll see fake content
-            appearing <em>below</em> the cutoff line while the sweep is
+            samples land on the wave at essentially random points. Rebuild a
+            wave from those samples &mdash; with <em>either</em> reconstructor,
+            staircase or sinc &mdash; and you get a completely different,
+            slower wave that <em>wasn't in the original</em>. No reconstruction
+            can rescue it, because the damage was done at capture: the samples
+            are genuinely indistinguishable from that lower tone. This is
+            called <b>aliasing</b> or <b>folding</b>: a high frequency above
+            the Nyquist line gets mirrored, or "folded", back down to a lower
+            frequency below it, as if the spectrum had been creased at the
+            cutoff. Watch the spectrum with the filter OFF and you'll see fake
+            content appearing <em>below</em> the cutoff line while the sweep is
             playing tones that only exist <em>above</em> it.
           </p>
           <p>
